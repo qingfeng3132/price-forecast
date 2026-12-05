@@ -8,6 +8,7 @@
 意图类型（intent_type）：
   price_query  价格查询（"查猪肉最近30天价格"）
   forecast     价格预测（"预测包菜未来7天走势"）
+  analysis     价格分析（"小麦为什么涨" "蔬菜和玉米哪个波动大"）—— 第五周新增
   alert_query  告警查询（"看看最近的价格告警"）
   threshold    阈值配置（"设置小麦阈值到15%"）
   chat         闲聊/其他（"你好"）
@@ -68,16 +69,19 @@ SYSTEM_PROMPT = """你是商品价格预测系统的意图识别模块。请把�
 系统支持查询的商品有：{GOODS_LIST}
 
 JSON 字段说明：
-- intent_type: 意图类型，只能是 price_query(价格查询) / forecast(价格预测) / alert_query(告警查询) / threshold(阈值配置) / chat(闲聊)
+- intent_type: 意图类型，只能是 price_query(价格查询) / forecast(价格预测) / analysis(价格分析) / alert_query(告警查询) / threshold(阈值配置) / chat(闲聊)
 - goods_name: 用户提到的商品名（尽量用上面支持列表里的标准名称），没提到则为 null
 - time_range: 时间范围描述（如 "最近30天" "未来7天" "最近一周"），没提到则为 null
 - days: 时间范围换算成天数（数字），无法确定则为 null
+- analysis_type: 仅当 intent_type=analysis 时填写，取值 trend(趋势)/reason(原因)/compare(对比)/predict(预测)，否则为 null
 
 示例：
-输入："查猪肉最近30天价格" -> {"intent_type":"price_query","goods_name":"猪肉","time_range":"最近30天","days":30}
-输入："预测一下豆粕未来7天走势" -> {"intent_type":"forecast","goods_name":"豆粕","time_range":"未来7天","days":7}
-输入："看看最近有没有价格告警" -> {"intent_type":"alert_query","goods_name":null,"time_range":null,"days":null}
-输入："你好" -> {"intent_type":"chat","goods_name":null,"time_range":null,"days":null}
+输入："查猪肉最近30天价格" -> {"intent_type":"price_query","goods_name":"猪肉","time_range":"最近30天","days":30,"analysis_type":null}
+输入："预测一下豆粕未来7天走势" -> {"intent_type":"forecast","goods_name":"豆粕","time_range":"未来7天","days":7,"analysis_type":null}
+输入："小麦价格最近为什么涨了很多" -> {"intent_type":"analysis","goods_name":"小麦","time_range":"最近","days":30,"analysis_type":"reason"}
+输入："蔬菜和玉米哪个波动更大" -> {"intent_type":"analysis","goods_name":null,"time_range":null,"days":null,"analysis_type":"compare"}
+输入："看看最近有没有价格告警" -> {"intent_type":"alert_query","goods_name":null,"time_range":null,"days":null,"analysis_type":null}
+输入："你好" -> {"intent_type":"chat","goods_name":null,"time_range":null,"days":null,"analysis_type":null}
 """
 
 
@@ -88,8 +92,17 @@ JSON 字段说明：
 INTENT_KEYWORDS = {
     "threshold":   ["阈值", "涨跌幅度", "告警线", "设置阈", "调阈"],
     "alert_query": ["告警", "预警", "报警", "警报", "提醒我"],
+    "analysis":    ["为什么", "原因", "分析", "对比", "哪个波动", "哪个涨", "怎么回事", "比较"],
     "forecast":    ["预测", "走势", "未来", "会涨", "会跌", "会怎么", "趋势", "预判"],
     "price_query": ["价格", "价钱", "多少钱", "行情", "报价", "多少", "查", "价格"],
+}
+
+# 分析意图的二级维度（analysis_type）
+ANALYSIS_KEYWORDS = {
+    "compare": ["对比", "哪个", "比较", "谁更", "谁波动", "谁涨"],
+    "reason":  ["为什么", "原因", "怎么回事", "为啥", "为何"],
+    "predict": ["未来", "会涨", "会跌", "会怎么", "走势", "趋势", "预判"],
+    "trend":   ["走势", "趋势", "行情", "近期", "最近"],
 }
 
 # 时间范围正则：(数字)天，或"最近/未来/近/过去 + 数字 + 天/周/月"
@@ -172,13 +185,27 @@ def rule_intent(user_text):
     if days is not None:
         time_range = f"{days}天"
 
-    return {
+    result = {
         "intent_type": intent_type,
         "goods_name": goods_name,
         "time_range": time_range,
         "days": days,
         "_source": "rule",  # 标记来源，方便调试
     }
+
+    # 分析意图：提取二级维度
+    if intent_type == "analysis":
+        result["analysis_type"] = _extract_analysis_type(text)
+
+    return result
+
+
+def _extract_analysis_type(text):
+    """提取分析意图的二级维度：compare/reason/predict/trend，默认 trend"""
+    for atype, keywords in ANALYSIS_KEYWORDS.items():
+        if any(kw in text for kw in keywords):
+            return atype
+    return "trend"
 
 
 def _get_client():

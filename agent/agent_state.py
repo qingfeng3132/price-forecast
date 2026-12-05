@@ -26,6 +26,7 @@ from agentscope.message import UserMsg
 import config
 import intent as intent_module
 import tools
+import analyzer  # noqa: E402  第五周 AI 分析模块
 
 
 # ========== 状态定义 ==========
@@ -99,6 +100,7 @@ class PriceAgentStateMachine:
         self.state = State.IDLE
         self.context = {}       # 多轮对话上下文（记住上一轮的意图和商品）
         self.history = []       # 对话历史（用于多轮指代消解）
+        self.session_id = "default"
 
     def _build_goods_names(self):
         """从后端动态查"期货农产品"分类的商品名列表（用于追问时列出可选商品）"""
@@ -120,6 +122,7 @@ class PriceAgentStateMachine:
         intent_type = parsed.get("intent_type", "chat")
         goods_name = parsed.get("goods_name")
         days = parsed.get("days")
+        analysis_type = parsed.get("analysis_type", "trend")
 
         # 多轮指代消解：如果没提商品，但上下文里有，就用上文的
         if not goods_name and self.context.get("goods_name"):
@@ -130,17 +133,19 @@ class PriceAgentStateMachine:
             # 闲聊，直接让 Agent 回复
             self.state = State.RESPOND
             reply = self._agent_chat(user_text)
+            self._log_query(user_text, intent_type)
             return reply, self.state
 
         # 需要商品的意图：商品名缺失 -> 追问
-        if intent_type in ("price_query", "forecast", "threshold") and not goods_name:
+        if intent_type in ("price_query", "forecast", "threshold", "analysis") and not goods_name:
             self.state = State.ASK
+            self.context["last_intent"] = intent_type  # 记录实际意图，供前端展示
             reply = self._ask_goods(intent_type)
             return reply, self.state
 
         # 4. 状态：EXECUTE（调用工具，_execute 内部已格式化结果文本）
         self.state = State.EXECUTE
-        reply = self._execute(intent_type, goods_name, days)
+        reply = self._execute(intent_type, goods_name, days, analysis_type, user_text)
 
         # 5. 状态：RESPOND（返回结果）
         self.state = State.RESPOND
@@ -150,9 +155,25 @@ class PriceAgentStateMachine:
             self.context["goods_name"] = goods_name
         self.context["last_intent"] = intent_type
 
+        # 7. 记录查询日志
+        self._log_query(user_text, intent_type)
+
         return reply, self.state
 
-    def _execute(self, intent_type, goods_name, days):
+    def _log_query(self, user_text, intent_type):
+        """记录查询日志到 query_log 表（异步友好，失败不中断主流程）"""
+        try:
+            tools.record_query_log(
+                user_id="demo-user",
+                session_id=getattr(self, "session_id", "default"),
+                query_content=user_text,
+                intent_type=intent_type,
+                response_time_ms=0,
+            )
+        except Exception:
+            pass  # 日志写入失败不影响主流程
+
+    def _execute(self, intent_type, goods_name, days, analysis_type="trend", user_text=""):
         """根据意图调用对应工具，返回结构化结果文本"""
         goods_id = intent_module.resolve_goods_id(goods_name)
 
@@ -166,8 +187,15 @@ class PriceAgentStateMachine:
         if intent_type == "forecast":
             if goods_id is None:
                 return f"未识别到商品「{goods_name}」，请确认商品名"
-            data = tools.query_forecast(goods_id)
-            return self._format_forecast(data)
+            # 实时预测：调用 predict_price（实时训练）
+            data = tools.predict_price(goods_id, days=7)
+            return self._format_realtime(data, goods_name)
+
+        if intent_type == "analysis":
+            # AI 分析：先取真实数据，再让 LLM 生成分析
+            if goods_id is None:
+                return f"未识别到商品「{goods_name}」，请确认商品名"
+            return self._do_analysis(analysis_type, goods_id, goods_name, days or 30, user_text)
 
         if intent_type == "alert_query":
             data = tools.query_alerts()
@@ -178,6 +206,38 @@ class PriceAgentStateMachine:
             return self._format_threshold(data)
 
         return "无法处理该意图"
+
+    def _do_analysis(self, analysis_type, goods_id, goods_name, days, question):
+        """AI 分析：取真实数据 -> 压缩 -> 调 LLM 生成分析"""
+        try:
+            data_context, structured = analyzer.build_data_context(
+                analysis_type, goods_id, days, goods_name=goods_name)
+            answer = analyzer.analyze(analysis_type, question or f"{goods_name}价格分析", data_context)
+            return answer
+        except Exception as e:
+            return f"[分析失败] {e}。请确认 DeepSeek key 有效，且后端/实时预测服务已启动。"
+
+    def _format_realtime(self, data, goods_name):
+        """格式化实时预测结果"""
+        if data.get("fallback"):
+            # 实时预测服务不可用，降级返回了离线结果
+            return f"（实时预测服务暂不可用，已为您查询离线预测结果）\n{self._format_forecast(data.get('offline'))}"
+        if data.get("code") != 200:
+            return data.get("message", "预测失败")
+        # 展示与离线一致的口径：模型名 + 回测 MAPE（非 ARIMA 模型没有 AIC）
+        mape = data.get("model_mape")
+        head = f"{goods_name} 实时预测（{data.get('model')}"
+        if mape is not None:
+            head += f"，回测 MAPE {mape}%"
+        head += "）："
+        lines = [head]
+        lines.append(f"  当前价 {data.get('current_price')} 元/吨（{data.get('current_date')}）")
+        lines.append(f"  月度变化率 {data.get('change_rate')}%，阈值 {data.get('threshold')}%")
+        for p in data.get("predictions", []):
+            lines.append(f"  {p.get('date')}  预测 {p.get('price')}  [{p.get('lower')} 至 {p.get('upper')}]")
+        if data.get("near_alert"):
+            lines.append("  ⚠️ 变化率接近告警阈值，建议关注")
+        return "\n".join(lines)
 
     def _agent_chat(self, user_text):
         """
@@ -201,6 +261,7 @@ class PriceAgentStateMachine:
             "price_query": "查询价格",
             "forecast": "预测价格",
             "threshold": "配置告警阈值",
+            "analysis": "分析价格",
         }
         action = action_map.get(intent_type, "操作")
         return f"请问您想{action}哪个商品？目前支持：{names}。例如「查猪肉最近30天价格」"

@@ -36,3 +36,5 @@ DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
 BACKEND_BASE = os.environ.get("BACKEND_BASE", "http://localhost:8080")
+# 实时预测服务地址（crawler/realtime_service.py 的端口 8001）
+REALTIME_BASE = os.environ.get("REALTIME_BASE", "http://localhost:8001")
