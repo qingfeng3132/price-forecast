@@ -38,3 +38,7 @@ output/
 application-local.yml
 .env
 agent/.env
+
+# === 运行产物 ===
+crawler/logs/
+frontend/verify-shots/
