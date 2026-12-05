@@ -38,14 +38,7 @@ os.environ["no_proxy"] = "*"
 import akshare as ak          # noqa: E402
 import pymysql                # noqa: E402
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 3306,
-    "user": "root",
-    "password": "Price@2026",
-    "database": "price_forecast",
-    "charset": "utf8mb4",
-}
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 
 INTERVAL = 1.5          # 每次请求间隔（秒），生意社限流敏感
 MAX_CONSECUTIVE_FAIL = 5

@@ -29,14 +29,7 @@ import notifier  # noqa: E402  告警通知模块
 os.environ["NO_PROXY"] = "*"
 os.environ["no_proxy"] = "*"
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 3306,
-    "user": "root",
-    "password": "Price@2026",
-    "database": "price_forecast",
-    "charset": "utf8mb4",
-}
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 
 # 阈值表里没有该品种配置时的兜底值（%）
 DEFAULT_THRESHOLD = 5.0

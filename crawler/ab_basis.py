@@ -37,8 +37,7 @@ def run(series, exog, groups):
     return float(np.mean(res)) if res else float("nan")
 
 
-conn = pymysql.connect(host="localhost", user="root", password="Price@2026",
-                       database="price_forecast", charset="utf8mb4")
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 cur = conn.cursor()
 cur.execute("""SELECT DISTINCT g.id, g.goods_name FROM external_factor f
                JOIN goods g ON g.id = f.goods_id

@@ -15,6 +15,7 @@
     GET  /health        健康检查
 """
 import json
+import os
 import time
 import uuid
 
@@ -203,9 +204,12 @@ def goods_list():
 
 
 if __name__ == "__main__":
+    # 容器内必须监听 0.0.0.0，否则 Nginx / 宿主机无法访问
+    host = os.environ.get("HOST", "127.0.0.1")   # 本地默认只监听回环；容器里由 HOST=0.0.0.0 覆盖
+    port = int(os.environ.get("PORT", "8002"))
     print("=" * 50)
-    print("Agent 对话服务启动，端口 8002")
+    print(f"Agent 对话服务启动，地址 {host}:{port}")
     print("接口: POST /chat  {\"message\": \"...\"}")
     print("健康检查: GET /health")
     print("=" * 50)
-    app.run(host="127.0.0.1", port=8002, debug=False)
+    app.run(host=host, port=port, debug=False)

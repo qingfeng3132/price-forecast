@@ -22,14 +22,7 @@ import akshare as ak  # noqa: E402  (必须在设置 NO_PROXY 之后导入)
 from futures_catalog import get_catalog, AGRICULTURE, SYMBOL_TO_EXISTING_GOODS  # noqa: E402
 
 # ② 数据库连接配置（与后端 application.yml 保持一致）
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 3306,
-    "user": "root",
-    "password": "Price@2026",
-    "database": "price_forecast",
-    "charset": "utf8mb4",
-}
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 
 # ③ 品种映射：从 futures_catalog 动态获取农产品期货品种 -> goods_id
 #    不再写死，而是：

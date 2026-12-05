@@ -17,14 +17,7 @@ import pymysql
 os.environ["NO_PROXY"] = "*"
 os.environ["no_proxy"] = "*"
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 3306,
-    "user": "root",
-    "password": "Price@2026",
-    "database": "price_forecast",
-    "charset": "utf8mb4",
-}
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 
 # 只认「元/吨」这一主单位，避免历史上混入的现货报价（元/公斤）污染实际值
 SQL_BASE_PRICE = """

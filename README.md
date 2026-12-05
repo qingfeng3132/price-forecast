@@ -84,6 +84,25 @@ npm run dev
 
 直接双击 `start-all.bat`，会自动拉起后端、实时预测服务、Agent 服务（MySQL 需手动先启动，前端需手动 npm run dev）。
 
+### 容器化部署（推荐，可跨机器复现）
+
+不再依赖本机安装 JDK / Python / MySQL / Node，一条命令拉起全部服务：
+
+```bash
+cp .env.example .env        # 填数据库密码与 DeepSeek Key
+docker compose up -d --build
+# 首次启动后灌数据（商品目录 → 历史行情 → 因子 → 预测）
+docker compose run --rm realtime python init_catalog.py
+docker compose run --rm realtime python fetch_history.py
+docker compose run --rm realtime python forecast_multi.py
+```
+
+浏览器打开 http://localhost:8088 即可。
+
+服务拓扑：`Nginx(80) → /api 后端8080`、`/agent 对话8002`、`/rt 实时预测8001`，浏览器只访问同源，跨域在代理层消除。完整步骤、首次灌数顺序、常见坑见 [`docs/部署文档.md`](docs/部署文档.md)。
+
+Python 依赖已锁定：`crawler/requirements.txt`（60 个包）、`agent/requirements.txt`（99 个包）。
+
 ## 数据库初始化
 
 ```bash

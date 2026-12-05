@@ -16,14 +16,7 @@ import pymysql  # noqa: E402
 
 from futures_catalog import get_catalog, AGRICULTURE, SYMBOL_TO_EXISTING_GOODS  # noqa: E402
 
-DB_CONFIG = {
-    "host": "localhost",
-    "port": 3306,
-    "user": "root",
-    "password": "Price@2026",
-    "database": "price_forecast",
-    "charset": "utf8mb4",
-}
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 
 # 新分类：期货农产品
 FUTURES_CATEGORY = "期货农产品"

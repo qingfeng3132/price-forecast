@@ -37,14 +37,7 @@ import pandas as pd
 import pymysql
 import akshare as ak
 
-DB_CONFIG = dict(
-    host="localhost",
-    port=3306,
-    user="root",
-    password="Price@2026",
-    database="price_forecast",
-    charset="utf8mb4",
-)
+from db_config import DB_CONFIG, get_conn  # noqa: E402  统一配置，支持环境变量覆盖
 
 # 天气数据起始日期：与价格数据对齐（价格从 2025-01 开始）
 WEATHER_START = "2025-01-01"

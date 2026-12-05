@@ -327,11 +327,15 @@ def intel_news():
 
 
 if __name__ == "__main__":
+    # 容器内必须监听 0.0.0.0，否则其它容器/宿主机无法访问；
+    # 本地开发仍可用 HOST=127.0.0.1 收紧。端口同样支持环境变量覆盖。
+    host = os.environ.get("HOST", "127.0.0.1")   # 本地默认只监听回环；容器里由 HOST=0.0.0.0 覆盖
+    port = int(os.environ.get("PORT", "8001"))
     print("=" * 50)
-    print("实时预测服务启动，端口 8001")
+    print(f"实时预测服务启动，地址 {host}:{port}")
     print("接口: GET /realtime/forecast?goods_id=4&days=7")
     print("      GET /model/importance?goods_id=4      （因子贡献度）")
     print("      GET /intel/news?goods_id=4            （市场情报-新闻）")
     print("健康检查: GET /health")
     print("=" * 50)
-    app.run(host="127.0.0.1", port=8001, debug=False)
+    app.run(host=host, port=port, debug=False)
