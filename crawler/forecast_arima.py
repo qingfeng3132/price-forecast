@@ -17,6 +17,8 @@ import pandas as pd
 import numpy as np
 from statsmodels.tsa.arima.model import ARIMA
 
+from forecast_models import repair_roll_gaps, clean_price_series
+
 warnings.filterwarnings("ignore")
 
 os.environ["NO_PROXY"] = "*"
@@ -53,6 +55,141 @@ def load_price_series(goods_id):
     df["price_date"] = pd.to_datetime(df["price_date"])
     df = df.set_index("price_date")
     return df
+
+
+def load_price_series_with_exog(goods_id):
+    """
+    读取价格序列 + 外生特征
+
+    返回 (series, exog)
+    - series: 按日期索引的收盘价 Series
+    - exog:   DataFrame（index 与 series 对齐），可能包含以下列：
+        volume / open_interest  量仓（来自 price_data）
+        t_mean / precip         主产区天气（来自 external_factor，factor_type='weather'）
+        inv                     交易所库存（来自 external_factor，factor_type='inventory'）
+        idx_close / idx_chg     上证指数（来自 external_factor，factor_type='index'）
+
+    对齐策略：
+      - 天气：按自然日全覆盖，直接 reindex 后前向填充（少量缺失）
+      - 指数：交易日与期货基本一致，reindex 后前向填充
+      - 库存：历史仅约 3 个月，早期用「首个已知值」向后填充，
+              保证不产生 NaN 把样本整段丢掉（其信息量在早期确实很低）
+    """
+    sql = """
+        SELECT price_date,
+               AVG(price)         AS price,
+               SUM(volume)        AS volume,
+               SUM(open_interest) AS open_interest
+        FROM price_data
+        WHERE goods_id = %s
+          AND price_unit = (
+              SELECT price_unit FROM price_data
+              WHERE goods_id = %s
+              GROUP BY price_unit ORDER BY COUNT(*) DESC LIMIT 1
+          )
+        GROUP BY price_date
+        ORDER BY price_date
+    """
+    with get_conn() as conn:
+        df = pd.read_sql(sql, conn, params=(goods_id, goods_id))
+        if df.empty:
+            return df, None
+        weather = pd.read_sql(
+            """
+            SELECT factor_date, value1 AS t_mean, value2 AS precip
+            FROM external_factor
+            WHERE factor_type = 'weather' AND goods_id = %s
+            ORDER BY factor_date
+            """,
+            conn, params=(goods_id,),
+        )
+        inventory = pd.read_sql(
+            """
+            SELECT factor_date, value1 AS inv
+            FROM external_factor
+            WHERE factor_type = 'inventory' AND goods_id = %s
+            ORDER BY factor_date
+            """,
+            conn, params=(goods_id,),
+        )
+        index_df = pd.read_sql(
+            """
+            SELECT factor_date, value1 AS idx_close, value2 AS idx_chg
+            FROM external_factor
+            WHERE factor_type = 'index' AND factor_key = 'index_sh000001'
+            ORDER BY factor_date
+            """,
+            conn,
+        )
+        # 基差：现货价与主力期货价之差（由 fetch_basis.py 采集）。
+        # 只有 12/21 个品种有现货报价，其余品种该列为空，特征自动退回。
+        basis = pd.read_sql(
+            """
+            SELECT factor_date, value1 AS spot, value2 AS basis_rate
+            FROM external_factor
+            WHERE factor_type = 'basis' AND goods_id = %s
+            ORDER BY factor_date
+            """,
+            conn, params=(goods_id,),
+        )
+
+    df["price_date"] = pd.to_datetime(df["price_date"])
+    df = df.set_index("price_date")
+    series = df["price"].astype(float)
+
+    # exog 的索引要覆盖「价格日期 ∪ 天气日期」，这样天气预报（超出价格日期的部分）
+    # 也能保留下来，供实时预测时作为真实的未来外生输入
+    full_index = df.index
+    if weather is not None and not weather.empty:
+        w_dates = pd.to_datetime(weather["factor_date"])
+        full_index = df.index.union(pd.DatetimeIndex(w_dates).dropna())
+
+    exog = df[["volume", "open_interest"]].astype(float).reindex(full_index)
+
+    def _attach(frame, columns, ffill_only=False):
+        """把因子表按日期对齐到 exog 索引"""
+        nonlocal exog
+        if frame is None or frame.empty:
+            return
+        frame = frame.copy()
+        frame["factor_date"] = pd.to_datetime(frame["factor_date"])
+        frame = frame.drop_duplicates(subset=["factor_date"], keep="last").set_index("factor_date")
+        frame = frame.reindex(full_index)
+        for c in columns:
+            if c not in frame.columns:
+                continue
+            s = pd.to_numeric(frame[c], errors="coerce")
+            s = s.ffill()
+            if not ffill_only:
+                s = s.bfill()
+            exog[c] = s
+
+    _attach(weather, ["t_mean", "precip"])
+    # 库存历史很短，只做前向填充，不前向回填（避免早期被填成常数造成分布失真）
+    _attach(inventory, ["inv"], ffill_only=True)
+    _attach(index_df, ["idx_close", "idx_chg"])
+    # 基差同样只前向填充：过去没有现货报价的日期就是没有，不能编造
+    _attach(basis, ["spot", "basis_rate"], ffill_only=True)
+
+    # 全为空（老数据未回填）时视为没有外生特征
+    if exog.dropna(how="all").empty:
+        exog = None
+
+    # 第一步：清洗（剔除孤立错误报价 + 截断合约规格变更前的不可比历史段）
+    series = clean_price_series(series)
+    if exog is not None:
+        exog = exog.reindex(series.index)
+
+    # 第二步：主力连续合约换月会产生假跳空（如苹果 2026-04-09 因 5 月切 10 月合约
+    # 单日"下跌"14.6%，实际是换了标的）。这里做比例后复权抹平，
+    # 并把换月日作为哑变量特征带给树模型。
+    # 复权只调整历史点，序列最后一点不变，因此预测值与最新价仍是同一尺度。
+    series, roll_mask = repair_roll_gaps(series, exog)
+    if exog is not None:
+        exog["is_roll"] = (
+            roll_mask.reindex(exog.index).fillna(False).astype(int)
+        )
+    return series, exog
 
 
 def auto_arima_order(series, max_p=5, max_q=5):

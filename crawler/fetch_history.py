@@ -10,6 +10,7 @@ import sys
 import datetime
 
 import pymysql
+import numpy as np
 import pandas as pd
 
 # ① 禁用系统代理，避免本机代理干扰网络请求
@@ -34,7 +35,9 @@ DB_CONFIG = {
 #    不再写死，而是：
 #      a. 用 futures_catalog 拿到 25 个农产品品种的 symbol
 #      b. 结合 symbol->goods_code 映射 + goods 表查询，得到 symbol -> goods_id
-START_DATE = "20250101"
+# 拉到尽可能早：各品种自然从其上市首日开始（生猪 2021、红枣 2019、苹果 2017、原木 2024）
+# 新浪接口实测单品种 0.2~0.6 秒，全量重拉成本很低
+START_DATE = "20100101"
 
 
 def get_end_date():
@@ -90,17 +93,30 @@ def fetch_futures_daily(symbol):
         start_date=START_DATE,
         end_date=get_end_date(),
     )
-    # 列名是中文：日期 开盘价 最高价 最低价 收盘价 ...
+    # 列名是中文：日期 开盘价 最高价 最低价 收盘价 成交量 持仓量 动态结算价
     df = df.rename(columns={
         "日期": "price_date",
         "收盘价": "close",
+        "成交量": "volume",
+        "持仓量": "open_interest",
     })
     df["price_date"] = pd.to_datetime(df["price_date"]).dt.date
+    # 量仓转为数值（接口返回字符串），异常值置空
+    for col in ("volume", "open_interest"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    # 收盘价转数值；<=0 视为无效（早期数据偶有 0 值，会让 pct_change 爆炸）
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
+    df.loc[df["close"] <= 0, "close"] = np.nan
+    df["close"] = df["close"].ffill()
+    df = df.dropna(subset=["close"]).reset_index(drop=True)
     # 涨跌幅(%) = (今日收盘 - 昨日收盘) / 昨日收盘 * 100
     df["change_rate"] = df["close"].pct_change() * 100
     # 第一条没有昨日，涨跌幅记为 0
     df["change_rate"] = df["change_rate"].fillna(0)
-    return df[["price_date", "close", "change_rate"]]
+    # 裁剪到 ±50%：DB 列是 DECIMAL(8,4)，早年极端值会溢出；
+    # 商品期货单日超过 50% 只可能是数据错误（或换月），裁剪不影响建模
+    df["change_rate"] = df["change_rate"].clip(-50, 50)
+    return df[["price_date", "close", "change_rate", "volume", "open_interest"]]
 
 
 def save_to_db(conn, goods_id, df, symbol):
@@ -108,32 +124,39 @@ def save_to_db(conn, goods_id, df, symbol):
     把某个品种的数据批量写入 price_data 表
     唯一约束 (goods_id, price_date, region) 冲突时更新价格
     region 字段：期货无地区，统一填 '全国'
+
+    用 executemany 批量提交：单品种 4000+ 条时比逐行 execute 快一个数量级
     """
+    sql = """
+        INSERT INTO price_data
+            (goods_id, price, price_unit, region, price_date, change_rate,
+             volume, open_interest, source_url)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            price = VALUES(price),
+            change_rate = VALUES(change_rate),
+            volume = VALUES(volume),
+            open_interest = VALUES(open_interest)
+    """
+    source_url = f"https://finance.sina.com.cn/futures/quotes/{symbol}.shtml"
+    rows = [
+        (
+            goods_id,
+            float(row["close"]),
+            PRICE_UNIT,
+            "全国",
+            row["price_date"],
+            float(row["change_rate"]),
+            None if pd.isna(row["volume"]) else int(row["volume"]),
+            None if pd.isna(row["open_interest"]) else int(row["open_interest"]),
+            source_url,
+        )
+        for _, row in df.iterrows()
+    ]
     with conn.cursor() as cur:
-        inserted = 0
-        updated = 0
-        for _, row in df.iterrows():
-            sql = """
-                INSERT INTO price_data
-                    (goods_id, price, price_unit, region, price_date, change_rate, source_url)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    price = VALUES(price),
-                    change_rate = VALUES(change_rate)
-            """
-            cur.execute(sql, (
-                goods_id,
-                float(row["close"]),
-                PRICE_UNIT,
-                "全国",
-                row["price_date"],
-                float(row["change_rate"]),
-                f"https://finance.sina.com.cn/futures/quotes/{symbol}.shtml",
-            ))
-            # 判断是插入还是更新：用 rowcount 粗略统计
-            inserted += 1
-        conn.commit()
-    return len(df)
+        cur.executemany(sql, rows)
+    conn.commit()
+    return len(rows)
 
 
 def main():

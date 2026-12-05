@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 第四周 · 统一离线预测定时任务（每日批处理）
-功能：把三个环节串成一条完整流水线，每天定时自动执行
-    ① 拉取最新数据（fetch_history：akshare 拉期货日K入库）
-    ② 训练预测（forecast_arima：ARIMA 训练 + 未来7天预测写库）
-    ③ 监控告警（monitor：月度变化率超10%触发告警）
+功能：把各环节串成一条完整流水线，每天定时自动执行
+    ① 拉取最新价格数据（fetch_history：akshare 拉期货日K入库）
+    ② 采集外部影响因子（external_factors：主产区天气 / 交易所库存 / 大盘指数）
+    ③ 多模型训练预测（forecast_multi：ARIMA/XGBoost/HoltWinters/基线 对比后选最优写库）
+    ④ 监控告警（monitor：5日趋势 + 单日异动，阈值按品种自适应）
+    ⑤ 告警通知重试（notifier：扫描通知失败队列并重发）
 
 运行方式：
     python daily_job.py            # 立即跑一次，然后每天 18:00 自动跑
@@ -21,10 +23,12 @@ os.environ["no_proxy"] = "*"
 
 import schedule  # noqa: E402
 
-# ② 复用三个模块（import 时不会触发它们的 main，因为有 __main__ 保护）
-import fetch_history   # noqa: E402
-import forecast_arima  # noqa: E402
-import monitor         # noqa: E402
+# ② 复用各模块（import 时不会触发它们的 main，因为有 __main__ 保护）
+import fetch_history     # noqa: E402
+import external_factors  # noqa: E402  外部影响因子采集（天气/库存/指数）
+import forecast_multi    # noqa: E402  多模型对比预测（替代单一 ARIMA）
+import monitor           # noqa: E402
+import notifier          # noqa: E402  告警通知重试队列
 
 
 def run_pipeline():
@@ -37,28 +41,58 @@ def run_pipeline():
     print(f"[{now}] ===== 开始每日离线预测流水线 =====")
 
     # 步骤①：拉最新数据
-    print(f"\n[步骤1/3] 拉取最新期货数据...")
+    print(f"\n[步骤1/6] 拉取最新期货数据...")
     try:
         fetch_history.main()
-        print("[步骤1/3] ✅ 数据拉取完成")
+        print("[步骤1/6] ✅ 数据拉取完成")
     except Exception as e:
-        print(f"[步骤1/3] ❌ 数据拉取失败: {e}")
+        print(f"[步骤1/6] ❌ 数据拉取失败: {e}")
 
-    # 步骤②：训练 ARIMA + 预测
-    print(f"\n[步骤2/3] 训练 ARIMA 模型并预测...")
+    # 步骤②：采集外部影响因子（天气 / 库存 / 大盘指数）
+    # 必须在预测之前：模型训练要用到这些外生特征
+    print(f"\n[步骤2/6] 采集外部影响因子（主产区天气/交易所库存/大盘指数）...")
     try:
-        forecast_arima.main()
-        print("[步骤2/3] ✅ 预测完成")
+        external_factors.main()
+        print("[步骤2/6] ✅ 外部因子采集完成")
     except Exception as e:
-        print(f"[步骤2/3] ❌ 预测失败: {e}")
+        print(f"[步骤2/6] ❌ 外部因子采集失败: {e}")
 
-    # 步骤③：监控告警
-    print(f"\n[步骤3/3] 检查月度变化率并触发告警...")
+    # 步骤③：多模型训练 + 对比选优 + 预测
+    print(f"\n[步骤3/6] 多模型训练预测（ARIMA/XGBoost/HoltWinters/基线，含量仓·天气·大盘因子）...")
+    try:
+        forecast_multi.main()
+        print("[步骤3/6] ✅ 预测完成")
+    except Exception as e:
+        print(f"[步骤3/6] ❌ 预测失败: {e}")
+
+    # 步骤④：监控告警（5 日趋势 + 单日异动，阈值按品种自适应）
+    print(f"\n[步骤4/6] 检查价格异动并触发告警...")
     try:
         monitor.main()
-        print("[步骤3/3] ✅ 监控完成")
+        print("[步骤4/6] ✅ 监控完成")
     except Exception as e:
-        print(f"[步骤3/3] ❌ 监控失败: {e}")
+        print(f"[步骤4/6] ❌ 监控失败: {e}")
+
+    # 步骤⑤：扫描告警通知重试队列（通知失败的重试）
+    print(f"\n[步骤5/6] 扫描告警通知重试队列...")
+    try:
+        n = notifier.scan_retry_queue()
+        print(f"[步骤5/6] ✅ 重试队列处理完成（重试 {n} 条）")
+    except Exception as e:
+        print(f"[步骤5/6] ❌ 重试队列处理失败: {e}")
+
+    # 步骤⑥：回填预测台账的真实值（把今天到期的预测和真实行情对上）
+    print(f"\n[步骤6/6] 回填预测台账真实值...")
+    try:
+        from update_actuals import get_conn as _acc_conn, refresh_actuals
+        _c = _acc_conn()
+        try:
+            n_base, n_actual = refresh_actuals(_c)
+        finally:
+            _c.close()
+        print(f"[步骤6/6] ✅ 台账回填完成（基准价 {n_base} 条，真实值 {n_actual} 条）")
+    except Exception as e:
+        print(f"[步骤6/6] ❌ 台账回填失败: {e}")
 
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"\n[{now}] ===== 流水线执行完毕 =====")
