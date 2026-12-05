@@ -39,4 +39,24 @@ public class PriceDataController {
         int count = priceDataService.batchInsert(list);
         return Map.of("code", 200, "message", "成功", "count", count);
     }
+
+    /**
+     * 统计接口：某商品最近 N 天的均价/最高/最低/波动幅度
+     * GET /api/price/stats?goodsId=4&days=30
+     */
+    @GetMapping("/stats")
+    public Map<String, Object> stats(@RequestParam Long goodsId,
+                                     @RequestParam(defaultValue = "30") int days) {
+        return priceDataService.getStats(goodsId, days);
+    }
+
+    /**
+     * 多商品对比接口：返回各商品最近 N 天的价格序列
+     * GET /api/price/compare?goodsIds=1,2,3&days=30
+     */
+    @GetMapping("/compare")
+    public List<Map<String, Object>> compare(@RequestParam String goodsIds,
+                                             @RequestParam(defaultValue = "30") int days) {
+        return priceDataService.compareGoods(goodsIds, days);
+    }
 }

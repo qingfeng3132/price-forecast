@@ -13,6 +13,8 @@ public class PriceAlert {
     private String alertType;
     private BigDecimal changeRate;
     private BigDecimal threshold;
+    /** 触发周期：单日（日内异动）/ 5日（累计趋势） */
+    private String alertLevel;
     private String alertStatus;
     private String notifyChannel;
     private String notifyStatus;
